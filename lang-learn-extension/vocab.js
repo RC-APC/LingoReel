@@ -13,55 +13,46 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  // —— MV3 稳健通信层（与 content.js 同方案：长连接端口规避 SW 冷启动竞态）——
-  let lrPort = null, lrPortReady = false, lrReqSeq = 0;
-  const lrPending = new Map();
-  function lrConnect() {
-    try { lrPort = chrome.runtime.connect({ name: 'lingoreel' }); }
-    catch (e) { lrPort = null; if (/Extension context invalidated/i.test(String(e))) console.warn('[LingoReel] 扩展已更新，请刷新此页面'); return; }
-    lrPort.onMessage.addListener((data) => {
-      if (!data || data.reqId == null) return;
-      const p = lrPending.get(data.reqId); if (!p) return;
-      clearTimeout(p.timer); lrPending.delete(data.reqId);
-      try { p.resolve(data.response); } catch (_) {}
-    });
-    lrPort.onDisconnect.addListener(() => {
-      const err = (chrome.runtime && chrome.runtime.lastError && chrome.runtime.lastError.message) || '';
-      lrPort = null; lrPortReady = false;
-      if (/Extension context invalidated/i.test(err)) { console.warn('[LingoReel] 扩展已更新，请刷新此页面'); return; }
-      lrPending.forEach((p) => { try { p.resolve({ ok: false, error: '后台连接断开，正在重连…' }); } catch (_) {} });
-      lrPending.clear();
-      setTimeout(lrConnect, 400);
-    });
-    lrPortReady = true;
-  }
+  // —— MV3 稳健通信层（与 content.js / popup.js 一致：官方 chrome.runtime.sendMessage）——
+  // 后台 v1.0.12 起已不再监听 onConnect，端口一连上就会因「无接收方」立刻断开，
+  // 生词本页所有查词请求会在发出前被判成「后台连接断开，正在重连…」。v1.0.18 修。
   function sendToBackground(msg, retries, timeoutMs) {
     retries = (typeof retries === 'number' && retries >= 0) ? retries : 3;
-    timeoutMs = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 30000;
+    timeoutMs = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 150000;
     return new Promise((resolve) => {
-      let attempt = 0;
+      let done = false, attempt = 0;
+      const finish = (v) => { if (!done) { done = true; resolve(v); } };
       const tryOnce = () => {
         attempt++;
-        const reqId = ++lrReqSeq;
+        let cancelled = false;
         const timer = setTimeout(() => {
-          lrPending.delete(reqId);
-          if (attempt <= retries) { setTimeout(tryOnce, 200 * attempt); return; }
-          resolve({ ok: false, error: '后台响应超时（服务工作者可能已被系统中断）' });
+          if (cancelled || done) return;
+          cancelled = true;
+          if (attempt <= retries) { setTimeout(tryOnce, 250 * attempt); return; }
+          finish({ ok: false, error: '后台响应超时（服务工作者可能已被系统中断）' });
         }, timeoutMs);
-        if (lrPort && lrPortReady) {
-          lrPending.set(reqId, { resolve, timer });
-          try { lrPort.postMessage({ msg, reqId }); }
-          catch (e) { lrPending.delete(reqId); clearTimeout(timer); if (attempt <= retries) { setTimeout(tryOnce, 200 * attempt); return; } resolve({ ok: false, error: String(e) }); }
-        } else {
+        try {
           chrome.runtime.sendMessage(msg, (r) => {
+            if (cancelled || done) return;
             clearTimeout(timer);
             const err = (chrome.runtime && chrome.runtime.lastError) || null;
             if (err) {
               const text = (err.message || '') + '';
-              if (attempt <= retries && /Receiving end|Could not establish connection|background page has crashed|Extension context invalidated/i.test(text)) { if (!lrPort) lrConnect(); setTimeout(tryOnce, 200 * attempt); return; }
-              resolve({ ok: false, error: text || '后台无响应' });
-            } else { resolve(r || { ok: false, error: '后台无响应' }); }
+              if (/Extension context invalidated/i.test(text)) {
+                finish({ ok: false, error: '扩展上下文已失效，请刷新本页面' });
+                return;
+              }
+              if (attempt <= retries && /Receiving end|Could not establish connection|background page has crashed/i.test(text)) {
+                setTimeout(tryOnce, 250 * attempt);
+                return;
+              }
+              finish({ ok: false, error: text || '后台无响应' });
+            } else { finish(r || { ok: false, error: '后台无响应' }); }
           });
+        } catch (e) {
+          clearTimeout(timer);
+          if (attempt <= retries) { setTimeout(tryOnce, 250 * attempt); return; }
+          finish({ ok: false, error: String(e) });
         }
       };
       tryOnce();
@@ -70,7 +61,6 @@
   function sendToBackgroundCb(msg, cb) {
     sendToBackground(msg).then((r) => { try { cb && cb(r); } catch (e) {} }).catch(() => { try { cb && cb({ ok: false, error: '发送失败' }); } catch (e) {} });
   }
-  lrConnect();
 
   const $ = (id) => document.getElementById(id);
   let vocab = [];

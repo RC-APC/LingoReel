@@ -562,7 +562,8 @@ async function lookupWord(word) {
   return { ok: false, notFound: true, word, error: '所有词典源均未收录该词：本地词库没有、在线词典也拉不到。可点「✎ 存本地释义」手动补充。' };
 }
 
-// 统一消息处理：onMessage 与 onConnect 端口共用，避免两套逻辑
+// 统一消息处理：content script / popup / 生词本页都通过 chrome.runtime.sendMessage 走到这里。
+// 注意：这里**没有** onConnect 端口监听（v1.0.12 已删），任何调用方都不该再用 chrome.runtime.connect。
 async function handleMessage(msg) {
   if (!msg || !msg.type) return { ok: false, error: '空消息' };
   switch (msg.type) {

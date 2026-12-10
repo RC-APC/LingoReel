@@ -4,7 +4,7 @@
 > 把 **B 站 / YouTube** 视频变成学习材料：逐句字幕列表、跟读录音评分、点词查词、生词本、间隔重复复习、AI 字幕翻译。
 > All data stays in your browser (`chrome.storage.local`) — **no login, no account, nothing uploaded**. 数据全在本地，**无需登录、无账号、不上传**。
 
-**Version v1.0.17** · MV3 · Chrome / Edge / Quark / Kiwi · MIT License
+**Version v1.0.18** · MV3 · Chrome / Edge / Quark / Kiwi · MIT License
 
 [![Get LingoReel for Chrome](https://img.shields.io/badge/Chrome_Web_Store-Download-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/lingoreel/jghdcidakakmfacgnpmiepeplfgljbmc)
 [![Get LingoReel for Edge](https://img.shields.io/badge/Microsoft_Edge-Download-0078D4?logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/lingoreel/jfdkckgipihhiebhcgembhpmdoeediio)
@@ -151,6 +151,7 @@ lang-learn-extension/
 | `test-fullscreen.js` | (needs `npm i jsdom`) fullscreen floating window: re-parent into fullscreen, auto-switch, restore on exit; `<video>` fullscreen container fallback |
 | `test-search-cc.js` | Bilibili CC scan: `wbi/view` endpoint, BV-case sensitivity, list-page detection, no old `view` endpoint (43 assertions) |
 | `test-popup-llm.js` | Popup LLM preset switching: Base URL **and** model update together and are persisted atomically — regression lock for the "model changed but URL stayed DeepSeek" bug (needs `jsdom`, 9 assertions) |
+| `test-popup-comm.js` | Popup / vocabulary-page MV3 messaging: no leftover long-lived port, "Test connection" really sends `testLlm`, cold-start `Receiving end` auto-retries; the stub deliberately breaks `connect` so the old code fails (needs `jsdom`, 24 assertions) |
 | `test-rec-lang.js` | Shadowing recording: subtitle `lan` normalized to BCP-47 labels Chrome accepts (`zh-Hans`→`zh-CN`), all 12 real Bilibili `lan` values land in the supported list, speech/mic errors surfaced instead of swallowed (45 assertions) |
 
 ```bash
@@ -170,11 +171,12 @@ node test-translate-target.js
 node test-pron-score.js
 node test-rec-lang.js
 # end-to-end (optional dependency)
-npm i jsdom && node test-translate-flow.js && node test-llm-dict.js && node test-fullscreen.js && node test-popup-llm.js
+npm i jsdom && node test-translate-flow.js && node test-llm-dict.js && node test-fullscreen.js && node test-popup-llm.js && node test-popup-comm.js
 ```
 
 ## Version highlights (selected)
 
+- **v1.0.18** **Fixed "Test connection" failing with "后台连接断开，正在重连…" for every API provider.** The root cause was not the API, the key, or the model name: after v1.0.12 removed the background `onConnect` listener, `popup.js` and `vocab.js` still used the old v1.0.10 `chrome.runtime.connect` long-lived port. The port disconnected immediately because nobody was listening, so every request was resolved as a connection error **before any HTTP request was made** — hence changing providers never helped. Both pages now use the same official `chrome.runtime.sendMessage` path already proven in `content.js`, with a 150s timeout (slow free-tier models are not mistaken for a dead background worker) and a bounded retry for cold-start `Receiving end` errors only. Regression locked by `test-popup-comm.js` (24 assertions; the test keeps a deliberately broken port stub, so the old code fails).
 - **v1.0.17** **Chinese / Japanese / Korean subtitles are now word-clickable.** Previously `wrapWords` split on whitespace, so a space-less line became **one single "word"** — clicking it sent the whole sentence to the dictionary, and any pure-CJK line longer than 24 characters was suppressed entirely (not clickable at all). Now lines containing CJK characters are segmented with the browser's built-in **`Intl.Segmenter`** (ICU dictionary: no new dependency, no network, no API key): 「我很好，谢谢。」→ 我 / 很好 / 谢谢, 「今日はいい天気ですね。」→ 今日 / は / いい / 天気 / です / ね; Korean and mixed Chinese/English lines work too. Punctuation is never looked up, English splitting is unchanged (`I'm` keeps its apostrophe), and on older kernels without `Intl.Segmenter` it degrades to **per-character** clicking rather than a whole sentence. CJK lines also drop the 1–2px per-word padding (`.ll-cjk`) so no artificial letter-spacing is introduced. Regression locked by `test-cjk-words.js` (39 assertions) plus extra cases in `test-live-words.js`.
 
 - **v1.0.16** **Switching your native language now switches the translation target — cleanly.** "Native language" *is* the translation target (one setting drives AI translation, the YouTube `tlang` mapping, and the word-lookup language), and it takes effect immediately without a page reload. What used to lag behind: translation tracks generated for the **old** language stayed on the panel, so you'd end up with a track named in the new language but filled with the old one, and the compare line kept showing the previous language. Now, when the native language changes, the plugin **aborts any in-flight translation for the old language, drops all virtual translation tracks and their cached bodies, points the selectors back at the real source track**, and — if auto-translate is on — **re-translates into the new language automatically**; if it's off, it tells you to hit "翻译 / YT译". Translation cache is keyed per target language, so switching back to a language you used before is instant (served from cache). Regression locked by `test-target-switch.js` (27 assertions).
@@ -378,6 +380,7 @@ lang-learn-extension/
 | `test-fullscreen.js` | （需 `npm i jsdom`）全屏浮窗：进全屏改挂到全屏容器、自动切浮窗、退出还原；`<video>` 全屏的换容器补救 |
 | `test-search-cc.js` | B 站 CC 扫描：走 `wbi/view` 端点、BV 大小写敏感、列表页判定、不再调老 `view` 端点（43 断言） |
 | `test-popup-llm.js` | 弹窗大模型预设切换：切预设时 Base URL 与模型名一起更新并一起存盘——锁死"模型改了但网址还是 DeepSeek"的回归（需 `jsdom`，9 断言） |
+| `test-popup-comm.js` | 弹窗 / 生词本页 MV3 通信：不许残留长连接端口、「测试连接」真的发出 `testLlm`、冷启动 `Receiving end` 自动重试；测试桩故意让 `connect` 立刻断开，旧代码必红（需 `jsdom`，24 断言） |
 | `test-rec-lang.js` | 跟读录音：字幕 `lan` 规范化为 Chrome 认得的 BCP-47（`zh-Hans`→`zh-CN`）、B站 实测 12 个 `lan` 全部落在支持列表内、识别/麦克风错误不再被吞（45 断言） |
 
 ```bash
@@ -397,11 +400,12 @@ node test-translate-target.js
 node test-pron-score.js
 node test-rec-lang.js
 # 端到端（可选依赖）
-npm i jsdom && node test-translate-flow.js && node test-llm-dict.js && node test-fullscreen.js && node test-popup-llm.js
+npm i jsdom && node test-translate-flow.js && node test-llm-dict.js && node test-fullscreen.js && node test-popup-llm.js && node test-popup-comm.js
 ```
 
 ## 主要版本历程（节选）
 
+- **v1.0.18** **修好「测试连接」换哪家 API 都报「后台连接断开，正在重连…」。** 根因和 API / Key / 模型名都无关：v1.0.12 删掉后台 `onConnect` 之后，`popup.js` 与 `vocab.js` 还残留 v1.0.10 的 `chrome.runtime.connect` 长连接端口；端口一连上就因无接收方立刻断开，请求在发出 HTTP **之前**就被判成连接错误，所以换多少家平台都一样。两个页面现在统一走 `content.js` 已验证的官方 `chrome.runtime.sendMessage`，超时 150 秒（免费大模型的慢响应不再被误判为后台掉线），只对冷启动 `Receiving end` 这类连接错误做有限重试。回归锁 `test-popup-comm.js`（24 断言；测试故意保留一个立刻断开的端口桩，旧代码必红）。
 - **v1.0.17** **中文 / 日文 / 韩文字幕现在也能逐词点取。** 以前 `wrapWords` 按空白切词，无空格的一整句就是**一个「词」**——点一下等于拿整句话去查词典；纯中/日/韩超过 24 字还会被整句屏蔽、完全点不动。现在含 CJK 的行改用浏览器内置 **`Intl.Segmenter`**（ICU 词典，不引新依赖、不联网、不用 API Key）按词切：「我很好，谢谢。」→ 我 / 很好 / 谢谢，「今日はいい天気ですね。」→ 今日 / は / いい / 天気 / です / ね，韩文与中英混排同样生效。标点不挂查词，英文的空白切分与撇号（`I'm`）行为不变；老内核没有该 API 时降级成**按字切**，至少每个字能单独点，而不是整句。含 CJK 的行还会去掉英文词那 1~2px padding（`.ll-cjk`），避免中文被撑出人为字距。回归锁 `test-cjk-words.js`（39 断言）+ `test-live-words.js` 补充用例。
 
 - **v1.0.16** **换母语 = 换翻译目标，而且会干净地跟着换。** 「母语」就是译文目标语言（同一个设置同时驱动 AI 翻译的目标语言、YouTube `tlang` 映射、点词释义的语言），改完即时生效、不用刷新页面。以前跟不上的地方：为**旧语言**生成的译文轨道会留在面板上，于是出现「轨道名是新语言、正文还是旧语言」，对照位也一直挂着旧语言译文。现在改母语会**作废在飞的旧语言翻译、清掉所有虚拟译文轨道与其正文缓存、把下拉指针退回真实源轨道**；**自动翻译开着就按新母语自动重译**，关着则提示手动点「翻译 / YT译」。译文缓存按目标语言分键，所以切回用过的语言是秒出（直接命中缓存）。回归锁 `test-target-switch.js`（27 断言）。
